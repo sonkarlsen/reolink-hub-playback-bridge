@@ -24,10 +24,13 @@ from, rather than a fixed hostname, so this works for any deployment
 without extra configuration.
 """
 
+import asyncio
 import logging
+from collections import OrderedDict
 from urllib.parse import unquote
 
 from aiohttp import ClientPayloadError, web
+from homeassistant.components.ffmpeg import async_get_image
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.components.reolink.util import get_host
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -36,6 +39,11 @@ from reolink_aio.enums import VodRequestType
 from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
+
+_THUMB_CACHE_KEY = f"{DOMAIN}_thumb_cache"
+_THUMB_LOCK_KEY = f"{DOMAIN}_thumb_lock"
+_THUMB_CACHE_SIZE = 400
+_THUMB_WIDTH = 320
 
 
 def _stream_headers(request: web.Request, content_type: str) -> dict[str, str]:
@@ -115,6 +123,99 @@ class ReolinkHubPlaybackBridgeLiveStreamView(HomeAssistantView):
             upstream.close()
         await response.write_eof()
         return response
+
+
+class ReolinkHubPlaybackBridgeThumbnailView(HomeAssistantView):
+    """Return a JPEG thumbnail for one recorded clip.
+
+    Reolink hubs and NVRs have no thumbnail API for recordings, so this grabs
+    a single frame from the clip's own Playback stream with Home Assistant's
+    ffmpeg integration. Thumbnails are made one at a time (a global lock) so
+    they never compete with each other for the hub's few concurrent Playback
+    slots, and the result is cached in memory - a clip never changes once
+    recorded.
+    """
+
+    url = (
+        "/api/reolink_hub_playback_bridge/thumb/{config_entry_id}/{channel}/"
+        "{stream_res}/{seek}/{filename:.+}"
+    )
+    name = f"api:{DOMAIN}:thumb"
+    requires_auth = True
+
+    async def get(
+        self,
+        request: web.Request,
+        config_entry_id: str,
+        channel: str,
+        stream_res: str,
+        seek: str,
+        filename: str,
+    ) -> web.Response:
+        """Return the cached thumbnail, or make it."""
+        hass = request.app["hass"]
+        decoded_filename = unquote(filename)
+        key = f"{config_entry_id}|{channel}|{stream_res}|{decoded_filename}"
+        cache: OrderedDict[str, bytes] = hass.data.setdefault(
+            _THUMB_CACHE_KEY, OrderedDict()
+        )
+        lock: asyncio.Lock = hass.data.setdefault(_THUMB_LOCK_KEY, asyncio.Lock())
+
+        image = cache.get(key)
+        if image is None:
+            async with lock:
+                image = cache.get(key)
+                if image is None:
+                    image = await self._async_make(
+                        hass,
+                        config_entry_id,
+                        channel,
+                        stream_res,
+                        seek,
+                        decoded_filename,
+                    )
+                    if image:
+                        cache[key] = image
+                        while len(cache) > _THUMB_CACHE_SIZE:
+                            cache.popitem(last=False)
+        else:
+            cache.move_to_end(key)
+
+        if not image:
+            return web.Response(status=404, text="no thumbnail")
+        return web.Response(
+            body=image,
+            content_type="image/jpeg",
+            headers={"Cache-Control": "private, max-age=604800"},
+        )
+
+    async def _async_make(
+        self,
+        hass,
+        config_entry_id: str,
+        channel: str,
+        stream_res: str,
+        seek: str,
+        filename: str,
+    ) -> bytes | None:
+        """Grab one frame from the clip with ffmpeg."""
+        if stream_res not in ("main", "sub"):
+            return None
+        try:
+            host = get_host(hass, config_entry_id)
+            _mime, url = await host.api.get_vod_source(
+                int(channel), filename, stream_res, VodRequestType.PLAYBACK
+            )
+        except Exception:  # noqa: BLE001 - a missing thumbnail is not an error
+            _LOGGER.debug("could not resolve %s for a thumbnail", filename)
+            return None
+        try:
+            seek_seconds = int(seek)
+        except ValueError:
+            seek_seconds = 0
+        if seek_seconds > 0:
+            url = f"{url}&seek={seek_seconds}"
+        return await async_get_image(hass, url, width=_THUMB_WIDTH)
 
 
 class ReolinkHubPlaybackBridgeStreamView(HomeAssistantView):

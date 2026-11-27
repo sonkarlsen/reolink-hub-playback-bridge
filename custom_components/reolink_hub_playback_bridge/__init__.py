@@ -31,10 +31,14 @@ from homeassistant.helpers.typing import ConfigType
 
 from .camera_actions import RuntimeData
 from .const import DOMAIN, TITLE
-from .frontend_resources import async_register_lovelace_resources
+from .frontend_resources import (
+    async_register_lovelace_resources,
+    async_register_static_path,
+)
 from .views import (
     ReolinkHubPlaybackBridgeLiveStreamView,
     ReolinkHubPlaybackBridgeStreamView,
+    ReolinkHubPlaybackBridgeThumbnailView,
 )
 from .websocket import async_register as async_register_websocket_commands
 
@@ -93,6 +97,8 @@ async def async_setup_entry(
     if not hass.data.get(_VIEWS_REGISTERED_KEY):
         hass.http.register_view(ReolinkHubPlaybackBridgeStreamView())
         hass.http.register_view(ReolinkHubPlaybackBridgeLiveStreamView())
+        hass.http.register_view(ReolinkHubPlaybackBridgeThumbnailView())
+        await async_register_static_path(hass)
         async_register_websocket_commands(hass)
         hass.data[_VIEWS_REGISTERED_KEY] = True
 

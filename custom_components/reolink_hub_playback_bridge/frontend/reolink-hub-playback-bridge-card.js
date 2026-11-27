@@ -57,6 +57,22 @@
  * 2026-07-28 - Driveway stuck at PIR=1 for 19+ hours).
  */
 
+// mpegts.js ships next to this file and sets window.mpegts when imported (its
+// UMD wrapper writes to `window`). Loading it from here means only this card
+// needs to be a dashboard resource; an already-loaded copy is reused.
+const MPEGTS_READY =
+  typeof window.mpegts !== "undefined"
+    ? Promise.resolve()
+    : import(new URL("./mpegts.js", import.meta.url).href).catch((err) => {
+        // eslint-disable-next-line no-console
+        console.error("reolink-hub-playback-bridge-card: failed to load mpegts.js", err);
+      });
+
+// Thumbnails are cached per clip for the whole page session, shared by every
+// card instance: media_content_id -> object URL, or null when the backend
+// could not make one (so it isn't requested again).
+const THUMB_CACHE = new Map();
+
 // A live FLV stream has no natural end, so any mpegts ERROR (a Home Hub
 // concurrent-session limit, a brief network hiccup, etc) is a real failure
 // worth recovering from automatically rather than leaving the video frozen
@@ -134,6 +150,8 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
       this._built = true;
     }
     this._liveBtn.hidden = !config.live_camera_entity;
+    this._viewSwitch.hidden = !config.live_camera_entity;
+    this._updatePttVisibility();
     // Record button only ever shows while the live view is actually active
     // (see _toggleLive/_destroyLiveView) - recordings view has no live
     // camera feed to record from, so it stays hidden here regardless of
@@ -156,6 +174,7 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
     }
     this._qualityBtn.hidden = !this._entryAndChannel() || !this._config.hq_available;
     this._updateQualityBtn();
+    this._updateBars();
   }
 
   set hass(hass) {
@@ -173,6 +192,19 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
     if (this._config.battery_entity) this._updateBatteryBadge();
     if (this._config.ptz_preset_entity) this._updatePtzPresetUi();
     if (this._config.live_trigger_entity) this._checkLiveTrigger();
+    this._applyStartView();
+  }
+
+  // start_view: "live" opens the live view whenever the card comes on screen
+  // (and again after it was hidden, since hiding always drops back to
+  // recordings - see _syncVisibility). The default, "recordings", shows the
+  // newest clip ready to play without starting it.
+  _applyStartView() {
+    if (this._startViewApplied || !this._wasVisible) return;
+    this._startViewApplied = true;
+    if (this._config.start_view === "live" && this._config.live_camera_entity && !this._liveActive) {
+      this._toggleLive();
+    }
   }
 
   // Lets an external switch (e.g. an alert automation) force this card into
@@ -225,6 +257,8 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._pttStop();
+    this._thumbObserver?.disconnect();
     this._destroyPlayer();
     this._destroyLiveView();
     if (this._onDocumentClick) {
@@ -247,7 +281,44 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
            display declaration in this stylesheet. */
         [hidden] { display: none !important; }
         ha-card { height: 100%; box-sizing: border-box; padding: 12px; display: flex; flex-direction: column; }
-        .topbar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+        /* Two rows instead of one long one: the old single row (today, day
+           stepper, PTZ, record, quality, LIVE) never wrapped, so on narrow
+           cards the LIVE pill ended up outside the card. Row 1 switches
+           between recordings and live and holds record/quality; row 2 holds
+           whatever belongs to the current view (day navigation, or PTZ and
+           push-to-talk). Both rows wrap instead of overflowing. */
+        .topbar { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; min-width: 0; }
+        .navbar { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; min-width: 0; }
+        .view-switch {
+          display: inline-flex; padding: 2px; gap: 2px; border-radius: 999px;
+          background: var(--secondary-background-color, #2a2a2a);
+        }
+        .view-switch button {
+          border: none; cursor: pointer; border-radius: 999px; padding: 5px 14px; font: inherit;
+          font-size: 0.85em; font-weight: 600; background: transparent; color: var(--secondary-text-color, #999);
+          display: inline-flex; align-items: center; gap: 6px;
+        }
+        .view-switch button ha-icon { --mdc-icon-size: 16px; }
+        .view-switch button[aria-selected="true"] { background: var(--card-background-color, #1c1c1c); color: var(--primary-text-color, #fff); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+        .view-switch .live-btn[aria-selected="true"] ha-icon { color: #e53935; }
+        .ptt-btn {
+          margin-left: auto; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 16px;
+          border-radius: 999px; border: none; cursor: pointer; font: inherit; font-size: 0.85em; font-weight: 600;
+          background: var(--secondary-background-color, #2a2a2a); color: var(--primary-text-color, #fff);
+          touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+          transition: background-color 0.15s ease, transform 0.12s ease;
+        }
+        .ptt-btn ha-icon { --mdc-icon-size: 18px; }
+        .ptt-btn.connecting { opacity: 0.8; }
+        .ptt-btn.talking { background: #e53935; color: #fff; transform: scale(1.04); }
+        .ptt-btn.talking ha-icon { animation: record-pulse 1s ease-in-out infinite; }
+        .start-overlay {
+          position: absolute; inset: 0; z-index: 2; border: none; border-radius: 8px; cursor: pointer;
+          background: rgba(0, 0, 0, 0.35); color: #fff; display: flex; flex-direction: column;
+          align-items: center; justify-content: center; gap: 6px; font: inherit;
+        }
+        .start-overlay ha-icon { --mdc-icon-size: 64px; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.5)); }
+        .start-overlay .start-label { font-size: 0.85em; font-weight: 600; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7); }
         .pill {
           padding: 6px 14px; border-radius: 999px; border: none; cursor: pointer;
           font-size: 0.85em; font-weight: 600;
@@ -392,15 +463,28 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
         .clip-grid {
           flex: 0 0 auto; display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 6px; margin-top: 8px;
         }
+        /* 16:9 tiles with a thumbnail of the clip (see _queueThumb). Until a
+           thumbnail has loaded - or when thumbnails are turned off - the tile
+           keeps the plain background with the time on it. */
         .clip-tile {
-          position: relative; width: 80px; height: 80px; flex: 0 0 auto; border-radius: 8px; cursor: pointer; border: none;
-          background: var(--secondary-background-color, #2a2a2a); color: var(--primary-text-color, #fff);
-          display: flex; align-items: center; justify-content: center;
+          position: relative; width: 128px; height: 72px; flex: 0 0 auto; border-radius: 8px; cursor: pointer; border: none;
+          padding: 0; overflow: hidden; font: inherit;
+          background: var(--secondary-background-color, #2a2a2a) center / cover no-repeat; color: var(--primary-text-color, #fff);
+          display: flex; align-items: flex-end; justify-content: flex-start;
+          box-shadow: inset 0 0 0 0 var(--primary-color, #03a9f4); transition: box-shadow 0.15s ease;
         }
-        .clip-tile.selected { background: var(--primary-color, #03a9f4); color: #fff; }
-        .clip-tile .clip-time { font-size: 1.1em; font-weight: 700; }
-        .clip-tile .clip-icons { position: absolute; top: 4px; right: 4px; display: flex; gap: 2px; }
-        .clip-tile .clip-icons ha-icon { --mdc-icon-size: 18px; opacity: 0.9; }
+        .clip-tile.has-thumb { color: #fff; }
+        .clip-tile.has-thumb::after {
+          content: ""; position: absolute; inset: 0; pointer-events: none;
+          background: linear-gradient(to top, rgba(0, 0, 0, 0.65), rgba(0, 0, 0, 0) 55%);
+        }
+        .clip-tile.selected { box-shadow: inset 0 0 0 3px var(--primary-color, #03a9f4); }
+        .clip-tile:not(.has-thumb).selected { background-color: var(--primary-color, #03a9f4); color: #fff; }
+        .clip-tile .clip-time { position: relative; z-index: 1; margin: 0 0 5px 7px; font-size: 0.95em; font-weight: 700; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4); }
+        .clip-tile .clip-icons { position: absolute; z-index: 1; top: 4px; right: 4px; display: flex; gap: 2px; padding: 2px 3px; border-radius: 6px; }
+        .clip-tile.has-thumb .clip-icons { background: rgba(0, 0, 0, 0.45); color: #fff; }
+        .clip-tile .clip-icons:empty { display: none; }
+        .clip-tile .clip-icons ha-icon { --mdc-icon-size: 16px; opacity: 0.95; }
         .clip-tile .clip-icons .manual-icon { color: #e53935; opacity: 1; }
         .empty, .loading { padding: 12px; color: var(--secondary-text-color, #999); font-size: 0.9em; }
         .live-view { flex: 1 1 auto; min-height: 200px; display: flex; }
@@ -427,6 +511,16 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
       </style>
       <ha-card>
         <div class="topbar">
+          <div class="view-switch" role="tablist" aria-label="View" hidden>
+            <button class="rec-tab" role="tab" aria-selected="true"><ha-icon icon="mdi:filmstrip-box-multiple"></ha-icon>Recordings</button>
+            <button class="live-btn" role="tab" aria-selected="false" hidden><ha-icon icon="mdi:circle-medium"></ha-icon>Live</button>
+          </div>
+          <div class="topbar-right">
+            <button class="pill record-btn" hidden title="Record 5 minutes"><span class="record-dot"></span></button>
+            <button class="pill quality-btn" hidden>LQ</button>
+          </div>
+        </div>
+        <div class="navbar">
           <button class="pill today-btn">Today</button>
           <div class="day-stepper">
             <button class="day-prev" aria-label="Older day">&#8249;</button>
@@ -443,11 +537,7 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
             </button>
             <div class="ptz-preset-dropdown" hidden></div>
           </div>
-          <div class="topbar-right">
-            <button class="pill record-btn" hidden title="Record 5 minutes"><span class="record-dot"></span></button>
-            <button class="pill quality-btn" hidden>LQ</button>
-            <button class="pill live-btn" hidden>LIVE</button>
-          </div>
+          <button class="ptt-btn" hidden aria-label="Hold to talk"><ha-icon icon="mdi:microphone"></ha-icon><span class="ptt-label">Hold to talk</span></button>
         </div>
         <div class="filters">
           <div class="filter-chips"></div>
@@ -458,7 +548,8 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
         </div>
         <div class="vod-view">
           <div class="player-wrap">
-            <video class="player" playsinline></video>
+            <video class="player" playsinline preload="none"></video>
+            <button class="start-overlay" hidden aria-label="Play clip"><ha-icon icon="mdi:play-circle"></ha-icon><span class="start-label"></span></button>
             <div class="player-controls">
               <button class="play-pause-btn" aria-label="Play/pause"><ha-icon icon="mdi:play"></ha-icon></button>
               <div class="seek-bar-track">
@@ -502,6 +593,14 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
     this._dayLabel = root.querySelector(".day-label");
     this._calendarEl = root.querySelector(".calendar-popup");
     this._liveBtn = root.querySelector(".live-btn");
+    this._recTab = root.querySelector(".rec-tab");
+    this._viewSwitch = root.querySelector(".view-switch");
+    this._topbar = root.querySelector(".topbar");
+    this._navbar = root.querySelector(".navbar");
+    this._pttBtn = root.querySelector(".ptt-btn");
+    this._pttLabel = root.querySelector(".ptt-label");
+    this._startOverlay = root.querySelector(".start-overlay");
+    this._startLabel = root.querySelector(".start-label");
     this._qualityBtn = root.querySelector(".quality-btn");
     this._recordBtn = root.querySelector(".record-btn");
     this._filtersRow = root.querySelector(".filters");
@@ -535,6 +634,10 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
     this._playerWrap = root.querySelector(".player-wrap");
     this._playPauseBtn = root.querySelector(".play-pause-btn");
     this._playPauseBtn.addEventListener("click", () => {
+      if (!this._player && !this._selecting) {
+        if (this._selectedIndex != null) this._selectClip(this._selectedIndex);
+        return;
+      }
       if (this._video.paused) this._video.play().catch(() => {});
       else this._video.pause();
     });
@@ -582,7 +685,38 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
     this._dayPrevBtn.addEventListener("click", () => this._goToDay(this._dayIndex + 1));
     this._dayNextBtn.addEventListener("click", () => this._goToDay(this._dayIndex - 1));
     this._dayLabel.addEventListener("click", () => this._toggleCalendar());
-    this._liveBtn.addEventListener("click", () => this._toggleLive());
+    this._liveBtn.addEventListener("click", () => {
+      if (!this._liveActive) this._toggleLive();
+    });
+    this._recTab.addEventListener("click", () => {
+      if (this._liveActive) this._toggleLive();
+    });
+    this._startOverlay.addEventListener("click", () => {
+      if (this._selectedIndex != null) this._selectClip(this._selectedIndex);
+    });
+    // Push-to-talk is press-and-hold: talking lasts exactly as long as the
+    // button is held, and releasing anywhere (or the pointer leaving the
+    // button) ends it. Space works the same way from the keyboard.
+    this._pttBtn.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      this._pttBtn.setPointerCapture?.(e.pointerId);
+      this._pttStart();
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      this._pttBtn.addEventListener(type, () => this._pttStop());
+    }
+    this._pttBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+    this._pttBtn.addEventListener("keydown", (e) => {
+      if ((e.key === " " || e.key === "Enter") && !e.repeat) {
+        e.preventDefault();
+        this._pttStart();
+      }
+    });
+    this._pttBtn.addEventListener("keyup", (e) => {
+      if (e.key === " " || e.key === "Enter") this._pttStop();
+    });
+    this._pttBtn.addEventListener("blur", () => this._pttStop());
     this._qualityBtn.addEventListener("click", () => this._toggleQuality());
     this._recordBtn.addEventListener("click", () => this._recordClip());
     this._batteryBadge.addEventListener("click", () => this._navigateToBatteryDashboard());
@@ -780,8 +914,10 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
           ? '<ha-icon icon="mdi:record-circle" class="manual-icon" title="Manually recorded"></ha-icon>'
           : "";
         const time = (clip.title.match(/^\d{1,2}:\d{2}/) || [""])[0];
+        const thumb = THUMB_CACHE.get(clip.media_content_id);
         return `
-          <button class="clip-tile${index === this._selectedIndex ? " selected" : ""}" data-index="${index}">
+          <button class="clip-tile${index === this._selectedIndex ? " selected" : ""}${thumb ? " has-thumb" : ""}"
+                  data-index="${index}" aria-label="Clip ${time}"${thumb ? ` style="background-image:url('${thumb}')"` : ""}>
             <div class="clip-icons">${manualIcon}${icons}</div>
             <div class="clip-time">${time}</div>
           </button>`;
@@ -793,6 +929,154 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
     });
 
     this._clipsEl.scrollLeft = this._clipsEl.scrollWidth;
+    this._observeThumbs();
+  }
+
+  // ---- Thumbnails --------------------------------------------------------
+  //
+  // Reolink has no thumbnail API for recordings, so the backend grabs one
+  // frame per clip with ffmpeg (see ReolinkHubPlaybackBridgeThumbnailView).
+  // Each one opens a short Playback stream on the hub, so they're fetched
+  // one at a time, only for tiles that are actually scrolled into view, and
+  // never while a clip or the live view is streaming - the hub only has a
+  // few concurrent Playback slots, and the video always wins.
+
+  _thumbnailsEnabled() {
+    return this._config.thumbnails !== false;
+  }
+
+  _thumbPath(clip) {
+    // FILE|entry|channel|stream|filename|start|end|duration_ms|triggers
+    const parts = clip.media_content_id.replace(/^media-source:\/\/reolink_hub_playback_bridge\//, "").split("|");
+    if (parts[0] !== "FILE" || parts.length < 9) return null;
+    const [, entry, channel, stream, filename] = parts;
+    const { durationMs } = this._clipMeta(clip);
+    // A couple of seconds in rather than the very first frame: event clips
+    // start with pre-recording, so the first frame often shows an empty scene.
+    const seek = durationMs ? Math.min(2, Math.floor(durationMs / 3000)) : 0;
+    return `/api/reolink_hub_playback_bridge/thumb/${entry}/${channel}/${stream}/${seek}/${encodeURIComponent(filename)}`;
+  }
+
+  _observeThumbs() {
+    if (!this._thumbnailsEnabled() || typeof IntersectionObserver === "undefined") return;
+    if (!this._thumbObserver) {
+      this._thumbObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            this._thumbObserver.unobserve(entry.target);
+            const clip = this._clips?.[Number(entry.target.dataset.index)];
+            if (clip) this._queueThumb(clip);
+          }
+        },
+        { root: this._clipsEl, rootMargin: "0px 256px" }
+      );
+    }
+    this._thumbObserver.disconnect();
+    // Newest first, so the clips on screen when the strip opens (scrolled all
+    // the way right) are the ones that get their thumbnails first.
+    this._thumbQueue = [];
+    const tiles = [...this._clipsEl.querySelectorAll(".clip-tile")].reverse();
+    for (const tile of tiles) {
+      const clip = this._clips?.[Number(tile.dataset.index)];
+      if (clip && !THUMB_CACHE.has(clip.media_content_id)) this._thumbObserver.observe(tile);
+    }
+  }
+
+  _queueThumb(clip) {
+    this._thumbQueue = this._thumbQueue || [];
+    if (!this._thumbQueue.includes(clip)) this._thumbQueue.push(clip);
+    this._pumpThumbs();
+  }
+
+  _streamBusy() {
+    return !!(this._player || this._selecting || this._liveActive);
+  }
+
+  async _pumpThumbs() {
+    if (this._thumbPumping) return;
+    this._thumbPumping = true;
+    try {
+      while (this._thumbQueue?.length) {
+        if (this._streamBusy() || !this._wasVisible) {
+          // Try again shortly; the queue is kept as it is.
+          clearTimeout(this._thumbRetry);
+          this._thumbRetry = setTimeout(() => this._pumpThumbs(), 2000);
+          return;
+        }
+        const clip = this._thumbQueue.shift();
+        if (THUMB_CACHE.has(clip.media_content_id)) {
+          this._applyThumb(clip);
+          continue;
+        }
+        const path = this._thumbPath(clip);
+        let url = null;
+        if (path) {
+          try {
+            url = await this._fetchThumb(path);
+          } catch (err) {
+            url = null;
+          }
+        }
+        THUMB_CACHE.set(clip.media_content_id, url);
+        this._applyThumb(clip);
+      }
+    } finally {
+      this._thumbPumping = false;
+    }
+  }
+
+  async _fetchThumb(path) {
+    if (typeof this._hass.fetchWithAuth === "function") {
+      const res = await this._hass.fetchWithAuth(path);
+      if (!res.ok) return null;
+      return URL.createObjectURL(await res.blob());
+    }
+    const { path: signed } = await this._hass.callWS({ type: "auth/sign_path", path, expires: 60 });
+    const res = await fetch(signed);
+    if (!res.ok) return null;
+    return URL.createObjectURL(await res.blob());
+  }
+
+  _applyThumb(clip) {
+    const url = THUMB_CACHE.get(clip.media_content_id);
+    const index = this._clips?.indexOf(clip);
+    if (index == null || index < 0) return;
+    if (url) {
+      const tile = this._clipsEl.querySelector(`.clip-tile[data-index="${index}"]`);
+      if (tile) {
+        tile.style.backgroundImage = `url('${url}')`;
+        tile.classList.add("has-thumb");
+      }
+    }
+    if (index === this._selectedIndex && !this._startOverlay.hidden) this._showStartOverlay();
+  }
+
+  // ---- No autoplay ---------------------------------------------------------
+  //
+  // The newest clip is selected when a day loads, but nothing streams until
+  // the user asks for it: the player shows that clip's thumbnail with a play
+  // button. Tapping a tile, or the play button, starts playback.
+
+  _showStartOverlay() {
+    const clip = this._clips?.[this._selectedIndex];
+    if (!clip) {
+      this._startOverlay.hidden = true;
+      return;
+    }
+    this._startOverlay.hidden = false;
+    const thumb = THUMB_CACHE.get(clip.media_content_id);
+    if (thumb) this._video.poster = thumb;
+    else this._video.removeAttribute("poster");
+    const time = (clip.title.match(/^\d{1,2}:\d{2}(:\d{2})?/) || [""])[0];
+    this._startLabel.textContent = time;
+    const { durationMs } = this._clipMeta(clip);
+    this._clipDurationMs = durationMs;
+    this._seekBaseSeconds = 0;
+    this._baseStreamUrl = null;
+    this._renderSeekBar(0);
+    this._updatePlayPauseBtn();
+    if (!THUMB_CACHE.has(clip.media_content_id) && this._thumbnailsEnabled()) this._queueThumb(clip);
   }
 
   _highlightSelectedTile() {
@@ -857,6 +1141,11 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
   }
 
   async _loadClips(day) {
+    // A new day never continues the previous day's clip - and never starts
+    // one by itself either (see _showStartOverlay).
+    this._destroyPlayer();
+    this._playRequested = false;
+    this._startOverlay.hidden = true;
     this._clipsEl.innerHTML = '<div class="loading">Loading clips...</div>';
     try {
       const [result] = await Promise.all([this._browse(day.media_content_id), this._loadManualIntervals()]);
@@ -867,22 +1156,17 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
       this._clips = clips;
       this._renderFilters();
       if (clips.length === 0) {
+        this._selectedIndex = null;
         this._clipsEl.innerHTML = '<div class="empty">No clips on this day.</div>';
         return;
       }
+      // The newest clip is selected and shown ready to play, but not started:
+      // nothing streams until the user taps play or a tile. (This also means a
+      // hidden sibling card - HA's `visibility:` only sets display:none - can
+      // no longer start a competing Playback stream on the hub.)
+      this._selectedIndex = clips.length - 1;
       this._renderClipGrid();
-      const newestIndex = clips.length - 1;
-      // HA's card `visibility:` condition only toggles display:none - it doesn't
-      // unmount hidden cards. Without this guard, a hidden Clear/Fluent sibling
-      // card would still autoplay here, and both would fetch the same channel's
-      // Playback stream from the Home Hub concurrently, which is what was
-      // producing the intermittent IO errors on load.
-      if (this.offsetParent !== null) {
-        this._selectClip(newestIndex);
-      } else {
-        this._selectedIndex = newestIndex;
-        this._highlightSelectedTile();
-      }
+      this._showStartOverlay();
     } catch (err) {
       this._clipsEl.innerHTML = '<div class="empty">Error loading clips.</div>';
       // eslint-disable-next-line no-console
@@ -894,6 +1178,10 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
     const clip = this._clips[index];
     if (!clip) return;
     this._selectedIndex = index;
+    // Every call here is a request to play (a tap on a tile or the play
+    // button, or the retry/visibility logic below acting on one).
+    this._playRequested = true;
+    this._startOverlay.hidden = true;
     // Tracks whether the current clip has already had its one automatic retry
     // (see the ERROR handler in _playFlv) - reset on every fresh selection,
     // but not when this call *is* that retry, or it would retry forever.
@@ -932,11 +1220,15 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error("reolink-hub-playback-bridge-card: failed to resolve clip", err);
+      this._playRequested = false;
+      this._showStartOverlay();
       return;
     } finally {
       this._selecting = false;
     }
     if (gen !== this._playGen) return; // superseded while awaiting - drop it
+    await MPEGTS_READY;
+    if (gen !== this._playGen) return;
     const { durationMs } = this._clipMeta(clip);
     this._playFlv(this._rewriteToCrossOrigin(resolved.url), durationMs, 0);
   }
@@ -1013,6 +1305,12 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
         this._failedClipIndex = null;
       } else {
         this._destroyPlayer();
+        // Coming back on screen shows the clip ready to play again rather
+        // than resuming by itself, and re-applies start_view.
+        this._playRequested = false;
+        this._startViewApplied = false;
+        this._pttStop();
+        if (this._clips && this._selectedIndex != null) this._showStartOverlay();
         // A hidden live view is just as wasteful as a hidden VOD player (see
         // above) - tear it down and fall back to the recordings view rather
         // than leaving a live stream running off-screen.
@@ -1023,6 +1321,8 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
 
     if (
       visible &&
+      this._playRequested &&
+      !this._liveActive &&
       !this._player &&
       !this._selecting &&
       this._clips &&
@@ -1078,6 +1378,12 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
   // own StartupStallJumper recovery seeks.
   _seekToAbsolute(targetSeconds) {
     if (this._clipDurationMs == null) return;
+    // Nothing has streamed yet for this clip (no autoplay) - a tap on the
+    // seek bar starts playback from the beginning instead.
+    if (!this._baseStreamUrl) {
+      if (this._selectedIndex != null) this._selectClip(this._selectedIndex);
+      return;
+    }
     // Always remember the latest requested position; if a reload is
     // already in flight, don't start a second overlapping one -
     // _commitSeek's loop below picks up whatever this ends up holding once
@@ -1323,6 +1629,9 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
         this._video.currentTime >= this._video.duration - 1;
       if (nearEnd) {
         this._destroyPlayer();
+        // Clip finished: offer it again instead of replaying by itself.
+        this._playRequested = false;
+        this._showStartOverlay();
         return;
       }
       // A NetworkError this early is usually transient (e.g. the Home Hub
@@ -1356,7 +1665,17 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
       // eslint-disable-next-line no-console
       console.error("reolink-hub-playback-bridge-card: playback error", type, detail, info);
       this._destroyPlayer();
+      this._playRequested = false;
+      this._showStartOverlay();
     });
+    // A clip that ends without a stream error (the normal case when the hub
+    // closes the connection cleanly) is offered again the same way.
+    this._video.onended = () => {
+      if (this._player !== player) return;
+      this._destroyPlayer();
+      this._playRequested = false;
+      this._showStartOverlay();
+    };
     player.attachMediaElement(this._video);
     player.load();
     this._player = player;
@@ -1529,6 +1848,7 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
   // view. Called from setConfig and every live-view toggle.
   _updateRecordBtnVisibility() {
     this._recordBtn.hidden = !(this._liveActive && this._config.record_switch_entity);
+    this._updateBars();
   }
 
   // Reflects switch.<location>_manual_record's actual state rather than
@@ -1600,6 +1920,7 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
     this._ptzControls.hidden = !(this._liveActive && padConfigured && this._ptzPadOpen);
     this._ptzZoom.hidden = !this._config.ptz_zoom_entity;
     this._padDefaultBtn.classList.toggle("pad-default-unavailable", !this._config.ptz_guard_entity);
+    this._updateBars();
   }
 
   _togglePtzPad() {
@@ -1939,6 +2260,7 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
   async _reloadVodForQuality() {
     const prevDayKey = this._days && this._dayIndex != null ? this._dayKey(this._days[this._dayIndex]) : null;
     const prevSelectedIndex = this._selectedIndex;
+    const wasPlaying = this._playRequested;
     try {
       const days = await this._fetchSortedDays(this._mediaSourceIdForQuality(this._quality));
       this._days = days;
@@ -1950,7 +2272,14 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
       if (newIndex < 0) newIndex = 0;
       await this._goToDay(newIndex);
       if (prevSelectedIndex != null && this._clips && prevSelectedIndex < this._clips.length) {
-        this._selectClip(prevSelectedIndex);
+        // Only keep playing if something was playing before the switch.
+        if (wasPlaying) {
+          this._selectClip(prevSelectedIndex);
+        } else {
+          this._selectedIndex = prevSelectedIndex;
+          this._highlightSelectedTile();
+          this._showStartOverlay();
+        }
       }
     } catch (err) {
       // eslint-disable-next-line no-console
@@ -1988,6 +2317,9 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
 
     this._liveActive = true;
     this._liveBtn.classList.add("active");
+    this._liveBtn.setAttribute("aria-selected", "true");
+    this._recTab.setAttribute("aria-selected", "false");
+    this._updatePttVisibility();
     this._todayBtn.hidden = true;
     this._root.querySelector(".day-stepper").hidden = true;
     // Hides the battery badge too (a sibling inside .filters) - it's only
@@ -2002,7 +2334,14 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
     this._updatePtzUiVisibility();
     this._vodView.hidden = true;
     this._liveView.hidden = false;
-    this._video.pause();
+    // Live replaces the clip entirely; it's offered again (not resumed) when
+    // switching back to recordings.
+    this._destroyPlayer();
+    this._playRequested = false;
+    this._updateBars();
+
+    await MPEGTS_READY;
+    if (!this._liveActive) return; // switched back while mpegts.js loaded
 
     const canUseFlvLive =
       typeof window.mpegts !== "undefined" && window.mpegts.isSupported() && this._entryAndChannel() !== null;
@@ -2045,6 +2384,10 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
   _destroyLiveView() {
     this._liveActive = false;
     this._liveBtn.classList.remove("active");
+    this._liveBtn.setAttribute("aria-selected", "false");
+    this._recTab.setAttribute("aria-selected", "true");
+    this._pttStop();
+    this._updatePttVisibility();
     // Restore (rather than force-hide) - the quality toggle still applies to
     // the recordings view being revealed underneath.
     this._qualityBtn.hidden = !this._entryAndChannel() || !this._config.hq_available;
@@ -2070,6 +2413,155 @@ class ReolinkHubPlaybackBridgeCard extends HTMLElement {
       this._liveEl = null;
     }
     this._liveMount.innerHTML = "";
+    if (this._clips && this._selectedIndex != null) this._showStartOverlay();
+    this._updateBars();
+    if (this._thumbQueue?.length) this._pumpThumbs();
+  }
+
+  // Hides a toolbar row when everything in it is hidden, so an empty row
+  // doesn't leave a gap (e.g. live view on a camera without PTZ or talk).
+  _updateBars() {
+    if (!this._topbar) return;
+    const anyShown = (els) => [...els].some((el) => !el.hidden);
+    this._topbar.hidden = this._viewSwitch.hidden && !anyShown(this._topbar.querySelectorAll(".topbar-right > *"));
+    this._navbar.hidden = !anyShown(this._navbar.children);
+  }
+
+  // ---- Push-to-talk ----------------------------------------------------------
+  //
+  // Two-way audio goes through Home Assistant's own WebRTC camera API
+  // (camera/webrtc/offer), the same path the built-in live view uses - with
+  // the go2rtc that ships with Home Assistant, a microphone track in the offer
+  // is forwarded to the camera as RTSP back-channel audio. That only works
+  // for cameras that accept talk audio that way, and browsers only allow the
+  // microphone on HTTPS (or localhost).
+
+  _pttEntity() {
+    return this._config.talk_camera_entity || this._config.live_camera_entity;
+  }
+
+  _updatePttVisibility() {
+    if (!this._pttBtn) return;
+    this._pttBtn.hidden = !(this._liveActive && this._config.ptt && this._pttEntity());
+    this._updateBars();
+  }
+
+  _setPttState(state) {
+    this._pttBtn.classList.toggle("connecting", state === "connecting");
+    this._pttBtn.classList.toggle("talking", state === "talking");
+    this._pttLabel.textContent =
+      state === "connecting" ? "Connecting…" : state === "talking" ? "Talking – release to stop" : "Hold to talk";
+  }
+
+  _notify(message) {
+    this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
+  }
+
+  async _pttStart() {
+    if (this._ptt || !this._hass) return;
+    const entityId = this._pttEntity();
+    if (!entityId) return;
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      this._notify("Push-to-talk needs Home Assistant to be opened over HTTPS - browsers only allow the microphone there.");
+      return;
+    }
+    const session = { closed: false, pc: null, stream: null, unsub: null, sessionId: null, pending: [] };
+    this._ptt = session;
+    this._setPttState("connecting");
+    const fail = (message) => {
+      if (session.closed) return;
+      this._pttStop();
+      this._notify(`Push-to-talk failed: ${message}`);
+    };
+    try {
+      session.stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      if (session.closed) {
+        session.stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      let configuration = {};
+      try {
+        const clientConfig = await this._hass.callWS({ type: "camera/webrtc/get_client_config", entity_id: entityId });
+        configuration = clientConfig?.configuration || {};
+      } catch (err) {
+        /* no WebRTC client config - the default (no STUN/TURN) still works on a LAN */
+      }
+      if (session.closed) return;
+      const pc = new RTCPeerConnection(configuration);
+      session.pc = pc;
+      pc.addTransceiver(session.stream.getAudioTracks()[0], { direction: "sendrecv" });
+      pc.onicecandidate = (ev) => {
+        if (!ev.candidate || session.closed) return;
+        const candidate = ev.candidate.toJSON();
+        if (session.sessionId) this._sendPttCandidate(entityId, session.sessionId, candidate);
+        else session.pending.push(candidate);
+      };
+      pc.onconnectionstatechange = () => {
+        if (session.closed) return;
+        if (pc.connectionState === "connected") this._setPttState("talking");
+        else if (pc.connectionState === "failed") fail("the connection to the camera failed");
+      };
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      if (session.closed) return;
+      session.unsub = await this._hass.connection.subscribeMessage(
+        async (msg) => {
+          if (session.closed) return;
+          if (msg.type === "session") {
+            session.sessionId = msg.session_id;
+            for (const c of session.pending.splice(0)) this._sendPttCandidate(entityId, session.sessionId, c);
+          } else if (msg.type === "answer") {
+            try {
+              await pc.setRemoteDescription({ type: "answer", sdp: msg.answer });
+            } catch (err) {
+              fail("the camera does not accept talk audio");
+            }
+          } else if (msg.type === "candidate") {
+            try {
+              await pc.addIceCandidate(msg.candidate);
+            } catch (err) {
+              /* a bad remote candidate is not fatal */
+            }
+          } else if (msg.type === "error") {
+            fail(msg.message || msg.code || "the camera refused the connection");
+          }
+        },
+        { type: "camera/webrtc/offer", entity_id: entityId, offer: offer.sdp }
+      );
+      if (session.closed && session.unsub) {
+        session.unsub();
+        session.unsub = null;
+      }
+    } catch (err) {
+      fail(err?.name === "NotAllowedError" ? "microphone access was denied" : err?.message || String(err));
+    }
+  }
+
+  _sendPttCandidate(entityId, sessionId, candidate) {
+    this._hass
+      .callWS({ type: "camera/webrtc/candidate", entity_id: entityId, session_id: sessionId, candidate })
+      .catch(() => {});
+  }
+
+  _pttStop() {
+    const session = this._ptt;
+    if (!session) return;
+    session.closed = true;
+    this._ptt = null;
+    try {
+      session.unsub?.();
+    } catch (err) {
+      /* already closed */
+    }
+    session.stream?.getTracks().forEach((t) => t.stop());
+    try {
+      session.pc?.close();
+    } catch (err) {
+      /* already closed */
+    }
+    if (this._pttBtn) this._setPttState("idle");
   }
 
   // Derives the SUMMARY|entry|channel|stream browse id from the configured
@@ -2205,6 +2697,10 @@ const PTZ_SCHEMA = [
 ];
 
 const FIELD_LABELS = {
+  start_view: "Card opens with",
+  thumbnails: "Thumbnails on clips",
+  ptt: "Push-to-talk in live view",
+  talk_camera_entity: "Talk camera entity",
   media_source_id: "Media source ID",
   live_camera_entity: "Live camera entity",
   record_switch_entity: "Record switch entity",
@@ -2219,6 +2715,14 @@ const FIELD_LABELS = {
 };
 
 const FIELD_HELPERS = {
+  start_view:
+    "Recordings shows the newest clip ready to play (nothing plays until you tap it). Live view starts the camera's live stream when the card comes on screen.",
+  thumbnails:
+    "Shows a still image on each clip. Made by Home Assistant's ffmpeg, one at a time, and only while nothing is playing.",
+  ptt:
+    "Adds a hold-to-talk button to live view. Needs a camera that supports two-way audio through Home Assistant's WebRTC (go2rtc), and Home Assistant opened over HTTPS.",
+  talk_camera_entity:
+    "Camera entity used for talking. Leave empty to use the live camera entity.",
   media_source_id:
     "media-source://reolink_hub_playback_bridge/RES|<hub_entry_id>|<channel>|<sub|main> - auto-filled by the camera picker above. The quality suffix here no longer affects behavior; hq_available/hq_default below control the actual default.",
   record_auto_stop_minutes:
@@ -2309,6 +2813,13 @@ class ReolinkHubPlaybackBridgeCardEditor extends HTMLElement {
     this._form.computeHelper = (schema) => FIELD_HELPERS[schema.name] || "";
     this._form.addEventListener("value-changed", (ev) => {
       this._config = { ...ev.detail.value };
+      // Defaults are only shown (see _renderForm), not saved.
+      if (this._config.start_view === "recordings") delete this._config.start_view;
+      if (this._config.thumbnails === true) delete this._config.thumbnails;
+      if (this._config.ptt === false) {
+        delete this._config.ptt;
+        delete this._config.talk_camera_entity;
+      }
       this._renderForm();
       this._fireConfigChanged();
     });
@@ -2337,7 +2848,26 @@ class ReolinkHubPlaybackBridgeCardEditor extends HTMLElement {
   // these fields only need attention when overriding something the picker
   // got wrong (see the naming-quirk comment in _onDeviceChanged).
   _schema() {
-    const schema = [{ name: "hq_available", selector: { boolean: {} } }];
+    const schema = [
+      {
+        name: "start_view",
+        selector: {
+          select: {
+            mode: "box",
+            options: [
+              { value: "recordings", label: "Recordings" },
+              { value: "live", label: "Live view" },
+            ],
+          },
+        },
+      },
+      { name: "thumbnails", selector: { boolean: {} } },
+      { name: "ptt", selector: { boolean: {} } },
+    ];
+    if (this._config.ptt) {
+      schema.push({ name: "talk_camera_entity", selector: { entity: { domain: "camera" } } });
+    }
+    schema.push({ name: "hq_available", selector: { boolean: {} } });
     if (this._config.hq_available) {
       schema.push({ name: "hq_default", selector: { boolean: {} } });
     }
@@ -2364,7 +2894,13 @@ class ReolinkHubPlaybackBridgeCardEditor extends HTMLElement {
 
   _renderForm() {
     this._form.schema = this._schema();
-    this._form.data = this._config;
+    // Show the defaults in the form without writing them into the config.
+    this._form.data = {
+      start_view: "recordings",
+      thumbnails: true,
+      ptt: false,
+      ...this._config,
+    };
   }
 
   async _onDeviceChanged(deviceId) {
@@ -2414,12 +2950,21 @@ class ReolinkHubPlaybackBridgeCardEditor extends HTMLElement {
   }
 }
 
-customElements.define("reolink-hub-playback-bridge-card-editor", ReolinkHubPlaybackBridgeCardEditor);
-customElements.define("reolink-hub-playback-bridge-card", ReolinkHubPlaybackBridgeCard);
+// Guarded: an older install may still list this card as a second resource
+// (see frontend_resources.py), and defining an element twice throws.
+if (!customElements.get("reolink-hub-playback-bridge-card-editor")) {
+  customElements.define("reolink-hub-playback-bridge-card-editor", ReolinkHubPlaybackBridgeCardEditor);
+}
+if (!customElements.get("reolink-hub-playback-bridge-card")) {
+  customElements.define("reolink-hub-playback-bridge-card", ReolinkHubPlaybackBridgeCard);
+}
 window.customCards = window.customCards || [];
-window.customCards.push({
-  type: "reolink-hub-playback-bridge-card",
-  name: "Reolink Hub Playback Bridge Card",
-  description: "Browse and play Reolink Home Hub recordings via mpegts.js (FLV/MSE), bypassing the throttled Download proxy.",
-});
+if (!window.customCards.some((c) => c.type === "reolink-hub-playback-bridge-card")) {
+  window.customCards.push({
+    type: "reolink-hub-playback-bridge-card",
+    name: "Reolink Hub Playback Bridge Card",
+    description:
+      "Browse and play Reolink Home Hub recordings via mpegts.js (FLV/MSE), with clip thumbnails, live view and push-to-talk.",
+  });
+}
 

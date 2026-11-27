@@ -1,9 +1,41 @@
-# Reolink Hub Playback Bridge
+# Reolink Hub Playback Bridge (fork)
+
+> **This is a fork.** It's based on
+> [mfncl9991/reolink-hub-playback-bridge](https://github.com/mfncl9991/reolink-hub-playback-bridge)
+> by Mark Fulton (MIT licence). The fast playback path, the integration and most
+> of the card come from that project, and its commit history is kept here. This
+> fork adds the changes listed below. For the original project, its own issues and
+> its own releases, use the link above.
 
 A custom Home Assistant integration and Lovelace card for Reolink **Home Hub / NVR**
 owners whose recorded-clip playback is unusably slow. It swaps the CGI command Home
 Assistant uses to fetch clips for the one Reolink's own app already uses, and ships a
 player that decodes what comes back.
+
+| Recordings | Live view |
+|---|---|
+| ![Recordings with thumbnails on every clip and the newest clip ready to play](docs/images/recordings.png) | ![Live view with the push-to-talk button](docs/images/live-view.png) |
+
+## What this fork changes
+
+- **No autoplay.** The newest clip is selected and shown with a play button, but
+  nothing streams until you tap play or a clip. A finished clip doesn't replay by
+  itself, and a card that comes back on screen doesn't resume by itself either.
+- **Thumbnails on clips.** Every clip in the strip under the player shows a still
+  image from the recording. Reolink has no thumbnail API for recordings, so the
+  integration grabs one frame per clip with Home Assistant's built-in ffmpeg. See
+  [Thumbnails](#thumbnails).
+- **Push-to-talk in live view.** A hold-to-talk button sends your microphone to the
+  camera for two-way audio. See [Push-to-talk](#push-to-talk) for what it needs.
+- **Choose how the card opens:** `start_view: recordings` (default) or
+  `start_view: live`.
+- **Layout fix.** Live and Recordings are now a switch at the top of the card,
+  with day navigation (or PTZ and push-to-talk) in a second row. The old single
+  row didn't wrap, so on narrow cards the LIVE button ended up outside the card.
+- **HACS installs the card too.** The card now ships inside the integration and is
+  served by it. HACS only installs `custom_components/` for integrations, so the
+  old `www/` folder was never installed by HACS. Only one dashboard resource is
+  needed now; the card loads `mpegts.js` itself.
 
 ## Why?
 
@@ -19,183 +51,185 @@ Hub serves the response as raw FLV no matter what the filename says, and no brow
 decode FLV through a plain `<video>` tag. This project resolves clips via `Playback`
 instead, demuxes the FLV client-side with [mpegts.js](https://github.com/xqq/mpegts.js)
 into fragmented MP4 fed through Media Source Extensions, and wraps the result in a
-Lovelace card so it's actually usable day to day rather than a proof of concept sitting
-in a `media_source` browser.
+Lovelace card.
 
-The full root-cause writeup, including a HAR-confirmed trace of the throttling and the
-FLV mislabeling, is in
+The full root-cause writeup is in
 [starkillerOG/reolink_aio#184](https://github.com/starkillerOG/reolink_aio/issues/184).
-The short version from that thread: this can't go into `reolink_aio` itself because
-Home Assistant's built-in cards don't support FLV. The maintainer's response was that
-other people hitting the same throttling could still benefit from it existing
-somewhere, which is why it's a standalone project instead.
 
 ## Features
 
 - Recorded-clip playback via the Home Hub's unthrottled `Playback` CGI command instead
   of the throttled `Download`/`NvrDownload` path
-- Day stepper with a calendar popup, and a scrollable clip strip per day
+- Day stepper with a calendar popup, and a scrollable strip of clips with thumbnails
 - AI-trigger filter chips (person, vehicle, animal, and others Reolink detects)
 - Live view through the same FLV/mpegts.js pipeline, with a quality toggle between the
   full-resolution main stream and the always-playable sub stream
+- Push-to-talk in live view, for cameras with two-way audio
 - Optional PTZ controls (pan/tilt/zoom, presets) for cameras that support them
-- Optional manual-record button, wired to whatever switch/timer entity you set up
-- A `switch.reolink_hub_playback_bridge_force_live_view` entity the integration
-  creates for you, so an automation can jump a card straight into live view
-  (e.g. on a security alert) with no helper entity to set up first
+- Optional manual-record button, wired to whatever switch entity you set up
+- A `switch.reolink_hub_playback_bridge_force_live_view` entity, so an automation can
+  jump a card straight into live view (e.g. on a security alert)
 
 ## Requirements
 
 - A Reolink **Home Hub or NVR** with cameras registered through it. Standalone
   (non-hub) Reolink cameras aren't routed through the throttled code path in the
-  built-in integration to begin with, so this project has nothing to fix for them.
-- Home Assistant with the built-in `reolink` integration already configured. This
-  reuses that integration's existing authenticated connection rather than storing its
-  own credentials.
+  built-in integration, so this project has nothing to fix for them.
+- Home Assistant 2025.1 or newer, with the built-in `reolink` integration already
+  configured. This reuses that integration's connection rather than storing its own
+  credentials.
 - A browser with MediaSource Extensions support (all current major browsers qualify).
 
 ## A note on scope
 
-A caution before you install this: it was built with heavy AI assistance and tested
-against exactly one setup, a single Reolink Home Hub with four cameras (a Video
-Doorbell, an E1 Zoom, and two Argus PT Ultra units). It hasn't been tested against any
-other hub, NVR, or camera combination, and it isn't maintained with other setups in
-mind. It's here for anyone who wants to try it or fork it for their own hardware,
-though. The code hasn't been audited line by line against `reolink_aio`'s internals
-either, which is worth knowing before you rely on it.
-
-## Screenshots
-
-| Recorded clips | Live view with PTZ |
-|---|---|
-| ![Browsing recorded clips with AI-trigger filter chips](docs/images/vod-browsing.png) | ![Live view with PTZ controls open](docs/images/live-view-ptz.png) |
+The original project was built with heavy AI assistance and tested against one setup:
+a single Reolink Home Hub with four cameras. The changes in this fork were also made
+with AI assistance. Thumbnails and push-to-talk depend on your hub and cameras, and
+haven't been tested on many models. Treat them as best effort.
 
 ## Installation
 
 ### HACS (custom repository)
 
-1. In HACS, open the three-dot menu → **Custom repositories**.
-2. Add this repository's URL with category **Integration**.
-3. Search for "Reolink Hub Playback Bridge" and install.
-4. Restart Home Assistant.
-5. Go to **Settings → Devices & Services → Add Integration**, search for "Reolink
-   Hub Playback Bridge," and press Submit on the confirmation screen. There's
-   nothing to fill in - it reuses your already-configured `reolink` integration's
-   credentials automatically at request time.
-6. If your dashboards use the default **storage** mode, the two files under
-   `www/reolink-hub-playback-bridge/` are registered as Lovelace resources for you
-   automatically, in the right order, as part of step 5. Hard-refresh your browser
-   (Cmd/Ctrl+Shift+R) afterward to clear any cached copy. If your dashboards are in
-   **YAML mode** instead, or you don't see the card after refreshing, add them by
-   hand:
-   1. Make sure your user profile has **Advanced Mode** turned on (**Settings →
-      People → your profile**, toggle **Advanced Mode** near the bottom). The
-      Resources page is hidden without it.
-   2. Go to **Settings → Dashboards**, open the three-dot menu (⋮) in the top right,
-      and choose **Resources**.
-   3. Click **Add Resource** and add both, in this order:
-      - `/local/reolink-hub-playback-bridge/mpegts.js`, Resource type: **JavaScript
-        Module**
-      - `/local/reolink-hub-playback-bridge/reolink-hub-playback-bridge-card.js`,
-        Resource type: **JavaScript Module**
+1. If you have the original Reolink Hub Playback Bridge installed, remove it first.
+   This fork uses the same integration domain and card type, so your existing cards
+   keep working.
+2. In HACS, open the three-dot menu → **Custom repositories**.
+3. Add `https://github.com/sonkarlsen/reolink-hub-playback-bridge` with category
+   **Integration**.
+4. Search for "Reolink Hub Playback Bridge (fork)" and install.
+5. Restart Home Assistant.
+6. Go to **Settings → Devices & Services → Add Integration**, search for "Reolink
+   Hub Playback Bridge," and press Submit. There's nothing to fill in.
+7. If your dashboards use the default **storage** mode, the card is registered as a
+   dashboard resource for you (and old `/local/reolink-hub-playback-bridge/`
+   resources are removed). Hard-refresh your browser (Cmd/Ctrl+Shift+R) afterwards.
+   If your dashboards are in **YAML mode**, add this resource by hand as a
+   **JavaScript module**:
 
-      Order matters here: the card checks for `window.mpegts` when it loads and
-      won't work if it loads first. Resources load in the order they're listed on
-      this page, so `mpegts.js` needs to be added, and appear, above the card.
+   ```
+   /reolink_hub_playback_bridge/frontend/reolink-hub-playback-bridge-card.js
+   ```
 
 ### Manual
 
-1. Copy `custom_components/reolink_hub_playback_bridge/` into your HA config's
-   `custom_components/` directory.
-2. Copy `www/reolink-hub-playback-bridge/` into your HA config's `www/` directory.
-3. Restart Home Assistant, then follow step 5 above to enable the integration
-   (and register the Lovelace resources, automatically or by hand per step 6).
+1. Copy `custom_components/reolink_hub_playback_bridge/` into your Home Assistant
+   config's `custom_components/` directory.
+2. Restart Home Assistant, then follow step 6 above.
 
 ## Configuration
 
 Enable the integration via **Settings → Devices & Services → Add Integration →
-Reolink Hub Playback Bridge**, then press Submit - see step 5 above. Everything
-else (which cameras, which entities) lives on the card's own config, not here.
+Reolink Hub Playback Bridge**, then press Submit. Everything else lives on the card's
+own config.
 
-Every camera's config can be filled in automatically: open the card's visual editor and
-pick the device, and a WebSocket call resolves the rest (media source IDs, PTZ entities,
-and so on) for you.
+Open the card's visual editor and pick the camera device; a WebSocket call fills in
+the rest (media source IDs, PTZ entities, and so on).
 
 | Field | Required | Description |
 |---|---|---|
 | `media_source_id` | Yes | A `media-source://reolink_hub_playback_bridge/RES\|...` identifier, normally auto-filled by the device picker. |
+| `start_view` | No | `recordings` (default) shows the newest clip ready to play. `live` opens the live view when the card comes on screen. |
+| `thumbnails` | No | Set to `false` to show clips without thumbnails. Defaults to on. |
+| `ptt` | No | Set to `true` to show the hold-to-talk button in live view. |
+| `talk_camera_entity` | No | Camera entity used for push-to-talk. Defaults to `live_camera_entity`. |
 | `live_camera_entity` | No | Camera entity to show in live view. |
 | `record_switch_entity` | No | A `switch` entity for a manual-record button, shown only while live view is active. |
-| `record_auto_stop_minutes` | No | How long a manual recording runs before stopping itself - 1/5/10/15/30/60 minutes, or Off for no auto-stop (only stops when you tap the button again). Defaults to 5 minutes if unset. Fully backend-managed - see below, no helper entities needed. |
+| `record_auto_stop_minutes` | No | How long a manual recording runs before stopping itself - 1/5/10/15/30/60 minutes, or Off. Defaults to 5 minutes. |
 | `battery_entity` | No | A `sensor` entity for a battery badge. |
-| `battery_dashboard_path` | No | A path within your own HA frontend to deep-link to when the battery badge is tapped (e.g. a dashboard view with battery history). No badge tap action if unset. |
+| `battery_dashboard_path` | No | A path in your Home Assistant frontend to open when the battery badge is tapped. |
 | `ptz_pad_entity_prefix` | No | Prefix for per-direction `button` entities (e.g. `button.patio_ptz` for `button.patio_ptz_up`, `_down`, and so on). Enables the PTZ pad. |
-| `ptz_preset_entity` | No | A `select` entity whose `options` populate the preset pill list. |
+| `ptz_preset_entity` | No | A `select` entity whose `options` populate the preset list. |
 | `ptz_guard_entity` | No | A `button` entity for a "return to default position" action. |
 | `ptz_zoom_entity` | No | A `number` entity for a zoom rocker, on cameras with motorized zoom. |
 | `hq_available` | No | Whether the high-resolution stream is offered at all. Defaults to off. |
 | `hq_default` | No | Whether high resolution is the opening quality when `hq_available` is set. |
-| `calendar_trigger_highlighting` | No | Set to `false` to skip fetching per-day AI-trigger summaries for the calendar popup. Defaults to on. |
-| `cross_origin_host` | No | Routes VOD/live stream requests through a second origin pointed at the same backend. Only needed if you hit a Home Assistant frontend Service Worker bug that intermittently corrupts large chunked-transfer fetches; most setups won't need this. |
-| `live_trigger_entity` | No | Any entity whose state going `on` forces this card into live view - typically `switch.reolink_hub_playback_bridge_force_live_view` (see below), flipped on by your own automation. Edge-triggered: only an `off`/`unavailable` → `on` transition acts, and only while this card is actually on screen, so it won't fight a user who's already browsing recordings or re-toggle every state update. |
+| `calendar_trigger_highlighting` | No | Set to `false` to skip fetching per-day AI-trigger summaries for the calendar popup. |
+| `cross_origin_host` | No | Routes stream requests through a second origin pointed at the same backend. Only needed for a Home Assistant frontend Service Worker bug that corrupts large chunked-transfer fetches; most setups won't need this. |
+| `live_trigger_entity` | No | Any entity whose state going `on` forces this card into live view - typically `switch.reolink_hub_playback_bridge_force_live_view`. Edge-triggered, and only while the card is on screen. |
+
+Example:
+
+```yaml
+type: custom:reolink-hub-playback-bridge-card
+media_source_id: media-source://reolink_hub_playback_bridge/RES|<entry_id>|0|sub
+live_camera_entity: camera.front_door_fluent
+start_view: recordings
+ptt: true
+```
+
+## Thumbnails
+
+Reolink hubs and NVRs have no API for recording thumbnails. The integration makes
+them itself: for each clip it opens the clip's `Playback` stream, takes one frame a
+couple of seconds in with Home Assistant's built-in ffmpeg, and keeps it in memory
+(up to 400 thumbnails, cleared on restart).
+
+The hub only has a few concurrent `Playback` slots, so thumbnails are made one at a
+time, only for clips scrolled into view, and never while a clip or the live view is
+playing - the video always comes first. The first time a day is opened, thumbnails
+appear one by one; after that they're instant. Set `thumbnails: false` to turn them
+off.
+
+## Push-to-talk
+
+Hold the **Hold to talk** button in live view to speak through the camera; release it
+to stop. The microphone audio goes through Home Assistant's own WebRTC camera API
+(the go2rtc that ships with Home Assistant), which passes it to the camera as RTSP
+back-channel audio.
+
+It needs:
+
+- **A camera with two-way audio over RTSP.** Support varies by Reolink model and
+  firmware. Doorbells are the most likely to work; battery cameras behind a Home Hub
+  often don't offer it at all.
+- **WebRTC for that camera in Home Assistant.** If the camera's own live view in Home
+  Assistant plays over WebRTC, this is in place.
+- **HTTPS.** Browsers only allow the microphone on secure pages (or `localhost`).
+  Over plain `http://` the button shows a message instead.
+
+If talking doesn't reach the camera, the card shows the error Home Assistant
+reports. If the camera's talk audio comes from a different camera entity (for example
+a separate go2rtc stream), set `talk_camera_entity`.
 
 ## Force Live View switch
 
 The integration creates one `switch.reolink_hub_playback_bridge_force_live_view`
-entity automatically - nothing to configure, no helper entity to create by hand.
-Wire it into an automation (turn it on when you want to interrupt whatever's on
-screen with a live feed, e.g. a security alert; turn it back off after) and set
-`live_trigger_entity` to it on whichever card(s) you want to react. It's a single
-switch shared by every card, not one per camera: only the card actually visible
-when it turns on responds, so which camera "wins" is just whichever dashboard
-view your own automation navigated to first.
+entity automatically. Turn it on from an automation when you want to interrupt
+whatever's on screen with a live feed (e.g. a security alert), turn it back off after,
+and set `live_trigger_entity` to it on the cards that should react. Only the card
+actually visible when it turns on responds.
 
 ## PTZ pad PIR suppression and manual-record auto-stop
 
-Two card features are entirely backend-managed - no helper entities or
-automations to create, nothing to configure beyond the fields in the table
-above:
+Two card features are entirely backend-managed:
 
-- **PTZ pad: suppress PIR while panning.** Opening the Move pad
-  (`ptz_pad_entity_prefix`) floors that camera's PIR sensitivity for as long
-  as the pad stays open, then restores it on close - physically panning trips
-  PIR/motion detection the same way real motion would, so without this,
-  panning to look around sets off a false motion alert every time. The
-  backend also schedules its own bounded restore (5 minutes) the moment the
-  pad opens, so a killed tab, backgrounded app, or dropped network mid-pan
-  can't leave PIR floored indefinitely - it self-heals even if the client
-  never gets a chance to send the close command. Needs
-  `number.<slug>_pir_sensitivity` (created by the built-in `reolink`
-  integration) to exist; if it doesn't, the pad still opens fine, PIR is just
-  never suppressed.
-- **Manual-record button auto-stop.** `record_switch_entity` toggles a
-  switch on/off; starting a recording also schedules the backend to turn it
-  back off after `record_auto_stop_minutes` (default 5, or "Off" for no
-  auto-stop), so it works even if you close the dashboard before the window
-  ends.
+- **PTZ pad: suppress PIR while panning.** Opening the Move pad floors that camera's
+  PIR sensitivity while the pad is open and restores it on close, so panning doesn't
+  set off motion alerts. The backend also schedules its own restore after 5 minutes,
+  so a closed tab can't leave PIR floored. Needs `number.<slug>_pir_sensitivity`
+  (created by the built-in `reolink` integration).
+- **Manual-record button auto-stop.** Starting a recording schedules the backend to
+  turn the switch off again after `record_auto_stop_minutes`, even if you close the
+  dashboard.
 
-If you're running a notification-action "snooze this camera" automation of
-your own that owns a `timer.<slug>_camera_snooze` entity, the PIR-suppress
-feature reads its state (skipping suppression, or deferring restoration to
-your automation's own expiry) so the two features don't fight over the same
-camera - but this integration never creates, starts, or otherwise assumes
-that timer exists. That's entirely your own setup to build if you want it.
+If you run your own "snooze this camera" automation with a
+`timer.<slug>_camera_snooze` entity, PIR suppression reads its state so the two don't
+fight over the same camera. This integration never creates that timer.
 
 ## Known limitations
 
-- High-resolution ("Clear"/4K/HEVC) playback can be inconsistent. It plays reliably on
-  some clips and stutters or drops frames on others. This tracks scene complexity more
-  than any particular camera model in testing so far, and the exact cause hasn't been
-  pinned down. See the linked issue for more detail.
-- The PTZ preset select entity isn't named consistently across camera models (some
-  repeat the device name in the entity ID). The backend matches by substring rather
-  than a fixed template, but an unusual naming scheme on a model this wasn't tested
-  against could still slip through.
+- High-resolution ("Clear"/4K/HEVC) playback can be inconsistent; it stutters on some
+  clips.
+- The PTZ preset select entity isn't named consistently across camera models. The
+  backend matches by substring, but an unusual naming scheme could slip through.
 - Seeking beyond what's already buffered may not work mid-clip, since the Home Hub
   doesn't support HTTP Range requests.
+- Thumbnails take a moment each the first time, and some hubs may refuse the extra
+  `Playback` connection; the clip then shows its time without an image.
 
 ## License
 
-The original code in this repository is MIT licensed, see [LICENSE](LICENSE). The
-vendored `mpegts.js` is Apache License 2.0, see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MIT, see [LICENSE](LICENSE). The original code is © Mark Fulton; changes in this fork
+are © Reolink Hub Playback Bridge fork contributors. The vendored `mpegts.js` is
+Apache License 2.0, see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

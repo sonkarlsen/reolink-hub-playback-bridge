@@ -6,11 +6,11 @@ alongside it).
 
 ## mpegts.js
 
-- **Path:** `www/reolink-hub-playback-bridge/mpegts.js`
+- **Path:** `custom_components/reolink_hub_playback_bridge/frontend/mpegts.js`
 - **Project:** [xqq/mpegts.js](https://github.com/xqq/mpegts.js)
 - **Version:** 1.8.0
 - **License:** Apache License 2.0, full text in
-  [`www/reolink-hub-playback-bridge/LICENSE-mpegts.js.txt`](www/reolink-hub-playback-bridge/LICENSE-mpegts.js.txt)
+  [`custom_components/reolink_hub_playback_bridge/frontend/LICENSE-mpegts.js.txt`](custom_components/reolink_hub_playback_bridge/frontend/LICENSE-mpegts.js.txt)
 
 mpegts.js also bundles `es6-promise` (MIT license, © 2014 Yehuda Katz, Tom
 Dale, Stefan Penner and contributors), whose own notice is preserved inside
