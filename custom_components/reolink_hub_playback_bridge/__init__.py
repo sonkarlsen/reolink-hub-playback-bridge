@@ -32,6 +32,7 @@ from homeassistant.helpers.typing import ConfigType
 from .camera_actions import RuntimeData
 from .const import DOMAIN, TITLE
 from .frontend_resources import (
+    async_migrate_legacy_card,
     async_register_lovelace_resources,
     async_register_static_path,
 )
@@ -104,6 +105,7 @@ async def async_setup_entry(
 
     entry.runtime_data = RuntimeData()
 
+    await async_migrate_legacy_card(hass)
     await async_register_lovelace_resources(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

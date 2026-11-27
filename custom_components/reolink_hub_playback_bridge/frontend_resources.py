@@ -33,6 +33,51 @@ _LOGGER = logging.getLogger(__name__)
 FRONTEND_URL = f"/{DOMAIN}/frontend"
 CARD_FILE = "reolink-hub-playback-bridge-card.js"
 _LEGACY_BASE_PATH = "/local/reolink-hub-playback-bridge/"
+_LEGACY_DIR = "www/reolink-hub-playback-bridge"
+_SHIM_MARKER = "// reolink-hub-playback-bridge: forwards to the integration's card"
+
+
+def _write_legacy_shim(config_dir: str, version: str) -> bool:
+    """Point an old www/ copy of the card at the integration's own card.
+
+    Older installs copied the card to www/reolink-hub-playback-bridge/. If a
+    dashboard still loads that copy (YAML-mode resources, or a resource entry
+    that couldn't be removed), it defines the card element first and the new
+    card is silently never used. Replacing the old file with a one-line import
+    of the new card fixes that wherever it's referenced. The original file is
+    kept next to it as .bak.
+    """
+    legacy = Path(config_dir) / _LEGACY_DIR / CARD_FILE
+    if not legacy.is_file():
+        return False
+    content = legacy.read_text(encoding="utf-8", errors="ignore")
+    target = f"{FRONTEND_URL}/{CARD_FILE}?v={version}"
+    shim = f'{_SHIM_MARKER}\nimport "{target}";\n'
+    if content == shim:
+        return False
+    if not content.startswith(_SHIM_MARKER):
+        legacy.with_suffix(".js.bak").write_text(content, encoding="utf-8")
+    legacy.write_text(shim, encoding="utf-8")
+    return True
+
+
+async def async_migrate_legacy_card(hass: HomeAssistant) -> None:
+    """Replace an old www/ copy of the card with a forwarding shim."""
+    try:
+        integration = await async_get_integration(hass, DOMAIN)
+        version = integration.version or "0"
+        changed = await hass.async_add_executor_job(
+            _write_legacy_shim, hass.config.config_dir, version
+        )
+        if changed:
+            _LOGGER.info(
+                "Replaced the old card in %s with a forwarder to %s/%s",
+                _LEGACY_DIR,
+                FRONTEND_URL,
+                CARD_FILE,
+            )
+    except Exception:  # noqa: BLE001 - cosmetic, must never break entry setup
+        _LOGGER.warning("Could not update the old card in %s", _LEGACY_DIR)
 
 
 async def async_register_static_path(hass: HomeAssistant) -> None:

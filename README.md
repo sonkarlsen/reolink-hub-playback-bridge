@@ -217,6 +217,15 @@ If you run your own "snooze this camera" automation with a
 `timer.<slug>_camera_snooze` entity, PIR suppression reads its state so the two don't
 fight over the same camera. This integration never creates that timer.
 
+## Not seeing the new features?
+
+Open the card's visual editor: the bottom line should read **Card version 1.4.1 (fork)** (or newer). If it doesn't, an older copy of the card is still loaded:
+
+1. Check that HACS lists **Reolink Hub Playback Bridge (fork)** from `sonkarlsen/reolink-hub-playback-bridge`, not the original repository.
+2. Restart Home Assistant after installing or updating, so the integration can replace the old card file and resources.
+3. Under **Settings → Dashboards → ⋮ → Resources**, remove any entry under `/local/reolink-hub-playback-bridge/`.
+4. Hard-refresh the browser (Cmd/Ctrl+Shift+R). In the companion app: **Settings → Companion app → Debugging → Reset frontend cache**.
+
 ## Known limitations
 
 - High-resolution ("Clear"/4K/HEVC) playback can be inconsistent; it stutters on some

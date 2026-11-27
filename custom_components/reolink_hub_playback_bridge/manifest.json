@@ -1,13 +1,14 @@
 {
   "domain": "reolink_hub_playback_bridge",
   "name": "Reolink Hub Playback Bridge",
+  "after_dependencies": ["ffmpeg"],
   "codeowners": ["@sonkarlsen"],
   "config_flow": true,
-  "dependencies": ["reolink", "stream", "camera", "ffmpeg", "http", "lovelace"],
+  "dependencies": ["reolink", "stream", "camera", "http", "lovelace"],
   "documentation": "https://github.com/sonkarlsen/reolink-hub-playback-bridge",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/sonkarlsen/reolink-hub-playback-bridge/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "1.4.0"
+  "version": "1.4.1"
 }

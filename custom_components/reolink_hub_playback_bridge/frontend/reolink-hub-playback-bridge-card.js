@@ -57,6 +57,8 @@
  * 2026-07-28 - Driveway stuck at PIR=1 for 19+ hours).
  */
 
+const CARD_VERSION = "1.4.1 (fork)";
+
 // mpegts.js ships next to this file and sets window.mpegts when imported (its
 // UMD wrapper writes to `window`). Loading it from here means only this card
 // needs to be a dashboard resource; an already-loaded copy is reused.
@@ -2787,6 +2789,7 @@ class ReolinkHubPlaybackBridgeCardEditor extends HTMLElement {
           </div>
         </div>
         <div class="form-slot"></div>
+        <div style="font-size:0.8em; color:var(--secondary-text-color, #999);">Card version ${CARD_VERSION}</div>
       </div>
     `;
     this._pickerSlot = this.querySelector(".picker-slot");
@@ -2951,7 +2954,20 @@ class ReolinkHubPlaybackBridgeCardEditor extends HTMLElement {
 }
 
 // Guarded: an older install may still list this card as a second resource
-// (see frontend_resources.py), and defining an element twice throws.
+// (see frontend_resources.py), and defining an element twice throws. If an
+// older copy got there first, say so in the console - that copy has none of
+// the fork's features.
+const existingCard = customElements.get("reolink-hub-playback-bridge-card");
+if (existingCard && existingCard !== ReolinkHubPlaybackBridgeCard) {
+  // eslint-disable-next-line no-console
+  console.warn(
+    "reolink-hub-playback-bridge-card: an older copy of this card was loaded first, so version " +
+      CARD_VERSION +
+      " is not used. Remove /local/reolink-hub-playback-bridge/ from your dashboard resources and reload."
+  );
+}
+// eslint-disable-next-line no-console
+console.info(`%c REOLINK-HUB-PLAYBACK-BRIDGE %c ${CARD_VERSION} `, "color:#fff;background:#03a9f4;font-weight:600", "color:#03a9f4");
 if (!customElements.get("reolink-hub-playback-bridge-card-editor")) {
   customElements.define("reolink-hub-playback-bridge-card-editor", ReolinkHubPlaybackBridgeCardEditor);
 }

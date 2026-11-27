@@ -30,7 +30,6 @@ from collections import OrderedDict
 from urllib.parse import unquote
 
 from aiohttp import ClientPayloadError, web
-from homeassistant.components.ffmpeg import async_get_image
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.components.reolink.util import get_host
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -215,7 +214,18 @@ class ReolinkHubPlaybackBridgeThumbnailView(HomeAssistantView):
             seek_seconds = 0
         if seek_seconds > 0:
             url = f"{url}&seek={seek_seconds}"
-        return await async_get_image(hass, url, width=_THUMB_WIDTH)
+        # Imported here so a Home Assistant without a working ffmpeg only
+        # loses thumbnails, never the whole integration.
+        try:
+            from homeassistant.components.ffmpeg import async_get_image
+        except ImportError:
+            _LOGGER.warning("ffmpeg is not available - clip thumbnails are off")
+            return None
+        try:
+            return await async_get_image(hass, url, width=_THUMB_WIDTH)
+        except Exception:  # noqa: BLE001 - a missing thumbnail is not an error
+            _LOGGER.debug("ffmpeg could not make a thumbnail for %s", filename)
+            return None
 
 
 class ReolinkHubPlaybackBridgeStreamView(HomeAssistantView):
